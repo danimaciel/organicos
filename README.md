@@ -27,14 +27,20 @@ Os arquivos de origem (bases da Embrapa de setembro de 2026, CNPO de janeiro de 
 
 ## Atualização automática do CNPO
 
-A tarefa `.github/workflows/atualizar-cnpo.yml` roda nos dias 6, 16 e 26 (o Ministério atualiza o CNPO nos dias 5, 15 e 25). Ela:
+A tarefa `.github/workflows/atualizar-cnpo.yml` roda nos dias 6, 16 e 26, às 9h de Brasília (o Ministério atualiza o CNPO nos dias 5, 15 e 25). Ela tem duas partes, porque o gov.br recusa conexões dos servidores do GitHub, que ficam fora do Brasil:
 
-1. procura a planilha mais nova na [página do CNPO](https://www.gov.br/agricultura/pt-br/assuntos/sustentabilidade/organicos/cadastro-nacional-de-produtores-organicos-cnpo) e baixa (`scripts/10_atualizar_cnpo.py baixar`);
-2. para se a planilha for igual à última usada (`dados/fontes.json`);
-3. confere as colunas e o número de linhas, roda os scripts 05, 07 e 06 e confere se os produtores foram ligados aos municípios;
-4. abre um pedido de mudança com o resumo (quantos entraram e saíram, por tipo e por estado). O site só muda quando o pedido é aprovado. Se algo der errado, abre um aviso (issue) e não muda nada.
+1. **No computador da Daniela** (um ajudante do GitHub, com a etiqueta `cnpo`): procura a planilha mais nova na [página do CNPO](https://www.gov.br/agricultura/pt-br/assuntos/sustentabilidade/organicos/cadastro-nacional-de-produtores-organicos-cnpo) e baixa. Só isso.
+2. **No GitHub**: para se a planilha for igual à última usada (`dados/fontes.json`); se mudou, confere colunas e número de linhas, roda os scripts 05, 07 e 06, confere se os produtores foram ligados aos municípios e abre um pedido de mudança com o resumo (quantos entraram e saíram, por tipo e por estado). O site só muda quando o pedido é aprovado.
 
-A planilha e a lista de produtores um a um ficam só na máquina temporária da tarefa. `dados/cnpo_chaves.txt` guarda um código embaralhado por produtor, só para contar entradas e saídas. O SIGORG não tem planilha pública: `referencias/sigorg_sem_identificacao.csv` guarda a última carga sem nome, documento e contato. Para rodar na mão: aba Actions > Atualizar CNPO > Run workflow.
+Se algo der errado, ou se o computador ficar desligado por mais de 24 horas, a tarefa abre um aviso (issue) e não muda nada. Para rodar na mão: aba Actions > Atualizar CNPO > Run workflow.
+
+A planilha passa da parte 1 para a 2 como arquivo temporário da tarefa, apagado em 1 dia. A lista de produtores um a um fica só na máquina temporária do GitHub. `dados/cnpo_chaves.txt` guarda um código embaralhado por produtor, só para contar entradas e saídas. O SIGORG não tem planilha pública: `referencias/sigorg_sem_identificacao.csv` guarda a última carga sem nome, documento e contato.
+
+### Instalar o ajudante (uma vez, no Windows)
+
+1. No GitHub: Settings > Actions > Runners > **New self-hosted runner** > Windows. Copie e rode, no PowerShell, os comandos que aparecem (Download e Configure).
+2. Quando o `config.cmd` perguntar: nome do ajudante, qualquer um; **labels: `cnpo`**; rodar como serviço: **Y** (assim ele funciona sem precisar abrir nada).
+3. Settings > Actions > General: em *Fork pull request workflows*, marque **Require approval for all external contributors** (só você libera tarefas de outras pessoas no seu computador); em *Workflow permissions*, marque **Allow GitHub Actions to create and approve pull requests**.
 
 Os scripts aceitam caminhos por variáveis: `ORG_BASE` (pasta do repositório), `ORG_SRC` (bases de origem), `ORG_PRIVADO` (lista de produtores um a um) e `ORG_CNPO` (planilha do CNPO).
 

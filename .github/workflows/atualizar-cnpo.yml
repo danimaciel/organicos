@@ -2,19 +2,17 @@
 # O Ministério atualiza nos dias 5, 15 e 25; esta tarefa roda no dia seguinte, às 9h (Brasília).
 # Ela nunca publica sozinha: abre um pedido de mudança (pull request) com o resumo, e o site só muda quando ele é aprovado.
 # Também dá para rodar na mão: aba Actions > Atualizar CNPO > Run workflow.
+#
+# Duas partes, porque o gov.br recusa conexões dos servidores do GitHub (que ficam fora do Brasil):
+#   1. "baixar" roda no computador da Daniela (ajudante do GitHub com a etiqueta "cnpo") e só baixa a planilha;
+#   2. "atualizar" roda no GitHub: confere, refaz os dados e abre o pedido de mudança.
+# Se o computador estiver desligado, a parte 1 espera até 24 horas; depois disso a tarefa abre um aviso (issue).
 name: Atualizar CNPO
 
 on:
   schedule:
     - cron: "0 12 6,16,26 * *"
   workflow_dispatch:
-  pull_request:  # teste: quando a própria tarefa muda, roda e comenta o resumo no pedido, sem publicar nada
-    paths:
-      - ".github/workflows/atualizar-cnpo.yml"
-      - "scripts/10_atualizar_cnpo.py"
-      - "scripts/05_produtores.py"
-      - "scripts/06_pacote_ambiente.py"
-      - "scripts/07_produtos.py"
 
 permissions:
   contents: write
@@ -26,7 +24,42 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  cnpo:
+  baixar:
+    runs-on: [self-hosted, Windows, cnpo]
+    timeout-minutes: 15
+    defaults:
+      run:
+        shell: powershell
+    steps:
+      - name: Baixar a planilha mais nova do CNPO (no computador, a partir do Brasil)
+        run: |
+          $ErrorActionPreference = "Stop"
+          [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+          $pagina = "https://www.gov.br/agricultura/pt-br/assuntos/sustentabilidade/organicos/cadastro-nacional-de-produtores-organicos-cnpo"
+          $ua = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36"
+          $html = (Invoke-WebRequest -UseBasicParsing -Uri $pagina -UserAgent $ua -TimeoutSec 120).Content
+          $links = [regex]::Matches($html, 'href="([^"]*cnpo-mapa[^"]*\.xlsx)"', "IgnoreCase") | ForEach-Object { $_.Groups[1].Value } | Sort-Object -Unique
+          if (-not $links) { throw "Link da planilha nao encontrado na pagina do CNPO. O Ministerio pode ter mudado a pagina." }
+          # a mais nova pela data no nome (cnpo-mapa-25-11-2026.xlsx)
+          $url = $links | Sort-Object { if ($_ -match '(\d{1,2})-(\d{1,2})-(\d{4})') { "{0}{1:d2}{2:d2}" -f $matches[3], [int]$matches[2], [int]$matches[1] } else { "0" } } | Select-Object -Last 1
+          if ($url -notmatch '^http') { $url = "https://www.gov.br" + $url }
+          $pasta = Join-Path $env:RUNNER_TEMP "cnpo"
+          New-Item -ItemType Directory -Force -Path $pasta | Out-Null
+          Invoke-WebRequest -UseBasicParsing -Uri $url -UserAgent $ua -OutFile (Join-Path $pasta "CNPO.xlsx") -TimeoutSec 300
+          Set-Content -Path (Join-Path $pasta "url.txt") -Value $url -Encoding UTF8
+          $tam = (Get-Item (Join-Path $pasta "CNPO.xlsx")).Length
+          if ($tam -lt 100000) { throw "O arquivo baixado tem so $tam bytes; nao parece a planilha." }
+          Write-Output "planilha: $url ($([math]::Round($tam / 1MB, 1)) MB)"
+
+      - name: Entregar a planilha para a parte 2 (guardada só por 1 dia)
+        uses: actions/upload-artifact@v4
+        with:
+          name: cnpo
+          path: ${{ runner.temp }}/cnpo/
+          retention-days: 1
+
+  atualizar:
+    needs: baixar
     runs-on: ubuntu-latest
     timeout-minutes: 30
     defaults:
@@ -40,6 +73,12 @@ jobs:
     steps:
       - uses: actions/checkout@v5
 
+      - name: Receber a planilha baixada no computador
+        uses: actions/download-artifact@v5
+        with:
+          name: cnpo
+          path: /tmp/origem
+
       - uses: actions/setup-python@v6
         with:
           python-version: "3.12"
@@ -49,23 +88,13 @@ jobs:
       - name: Instalar bibliotecas
         run: pip install -r scripts/requirements.txt
 
-      - name: Diagnóstico de rede (só no teste)
-        if: github.event_name == 'pull_request'
-        continue-on-error: true
-        run: |
-          for u in https://www.gov.br/ https://www.gov.br/agricultura/pt-br https://dados.agricultura.gov.br/ https://example.com/; do
-            echo "$u -> $(curl -s -o /dev/null -m 30 -w '%{http_code} %{remote_ip}' "$u" 2>&1 || echo falhou)" | tee -a /tmp/registro.txt
-          done
-          curl -s -m 10 https://ipinfo.io/country | sed 's/^/país do servidor: /' | tee -a /tmp/registro.txt || true
-
-      - name: Baixar e conferir a planilha do CNPO
+      - name: Conferir a planilha do CNPO
         id: baixar
         run: python scripts/10_atualizar_cnpo.py baixar 2>&1 | tee -a /tmp/registro.txt
 
       - name: Refazer produtores, produtos e pacote do mapa
         if: steps.baixar.outputs.mudou == 'true'
         run: |
-          set -o pipefail
           python scripts/05_produtores.py 2>&1 | tee -a /tmp/registro.txt
           python scripts/07_produtos.py 2>&1 | tail -5 | tee -a /tmp/registro.txt
           python scripts/06_pacote_ambiente.py 2>&1 | tee -a /tmp/registro.txt
@@ -78,19 +107,8 @@ jobs:
         if: always()
         run: test -f resumo_cnpo.md && cat resumo_cnpo.md >> "$GITHUB_STEP_SUMMARY" || echo "Nada novo no CNPO." >> "$GITHUB_STEP_SUMMARY"
 
-      # modo teste (pedido de mudança da própria tarefa): só comenta o resumo
-      - name: Comentar o resultado do teste
-        if: always() && github.event_name == 'pull_request'
-        run: |
-          { echo "**Teste da tarefa de atualização do CNPO** (nada foi publicado)"; echo;
-            if [ -f resumo_cnpo.md ]; then cat resumo_cnpo.md; else echo "A planilha é igual à última usada: nada a atualizar."; fi;
-            echo; echo "Arquivos que mudariam:"; echo '```'; git status --short; echo '```';
-            echo; echo "<details><summary>Registro</summary>"; echo; echo '```'; tail -40 /tmp/registro.txt 2>/dev/null; echo '```'; echo "</details>"; } > comentario.md
-          gh pr comment "${{ github.event.pull_request.number }}" --body-file comentario.md
-
-      # modo normal: abre o pedido de mudança com os dados novos
       - name: Abrir pedido de mudança
-        if: steps.baixar.outputs.mudou == 'true' && github.event_name != 'pull_request'
+        if: steps.baixar.outputs.mudou == 'true'
         run: |
           ramo="atualizacao/cnpo-${{ steps.baixar.outputs.data }}"
           git config user.name "github-actions[bot]"
@@ -107,9 +125,25 @@ jobs:
           fi
 
       - name: Avisar se deu errado
-        if: failure() && github.event_name != 'pull_request'
+        if: failure()
         run: |
           { if [ -f resumo_cnpo.md ]; then cat resumo_cnpo.md; else echo "A tarefa parou antes de terminar."; fi;
             echo; echo '```'; tail -20 /tmp/registro.txt 2>/dev/null; echo '```';
             echo; echo "Detalhes: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"; } > aviso.md
           gh issue create --title "Atualização do CNPO não foi feita" --body-file aviso.md --assignee "${{ github.repository_owner }}"
+
+  # se a parte 1 falhar ou não rodar (computador desligado por mais de 24 horas), avisa
+  avisar:
+    needs: baixar
+    if: failure() || cancelled()
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: Abrir aviso
+        run: |
+          { echo "A planilha do CNPO não foi baixada no computador desta vez.";
+            echo; echo "Causas comuns: computador desligado ou sem internet no dia, ou mudança na página do Ministério.";
+            echo "Para tentar de novo: aba Actions > Atualizar CNPO > Run workflow (com o computador ligado).";
+            echo; echo "Detalhes: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"; } > aviso.md
+          gh issue create --repo "${{ github.repository }}" --title "Atualização do CNPO não foi feita" --body-file aviso.md --assignee "${{ github.repository_owner }}"

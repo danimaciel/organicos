@@ -60,19 +60,26 @@ def pegar(url, timeout=120):
     raise RuntimeError(f"{erro} | curl: {r.stderr.decode().strip()}")
 
 
+def data(u):  # cnpo-mapa-25-11-2026.xlsx -> 2026-11-25
+    m = re.search(r"(\d{1,2})-(\d{1,2})-(\d{4})", u)
+    return f"{m[3]}-{int(m[2]):02d}-{int(m[1]):02d}" if m else ""
+
+
 def baixar():
-    html = pegar(PAGINA, 60).decode("utf-8", "ignore")
-    links = sorted(set(re.findall(r'href="([^"]*cnpo-mapa[^"]*\.xlsx)"', html, re.I)))
-    if not links:
-        falha(f"Não achei o link da planilha na [página do CNPO]({PAGINA}). O Ministério pode ter mudado a página.")
-    def data(u):  # cnpo-mapa-25-11-2026.xlsx -> 2026-11-25
-        m = re.search(r"(\d{1,2})-(\d{1,2})-(\d{4})", u)
-        return f"{m[3]}-{int(m[2]):02d}-{int(m[1]):02d}" if m else ""
-    url = max(links, key=data)
-    url = url if url.startswith("http") else "https://www.gov.br" + url
-    os.makedirs(os.path.dirname(CNPO), exist_ok=True)
-    corpo = pegar(url, 180)
-    open(CNPO, "wb").write(corpo)
+    pronto = SRC + "url.txt"
+    if os.path.exists(pronto) and os.path.exists(CNPO):  # já baixada pelo ajudante no computador (o gov.br bloqueia o GitHub)
+        url = open(pronto, encoding="utf-8-sig").read().strip()
+        corpo = open(CNPO, "rb").read()
+    else:
+        html = pegar(PAGINA, 60).decode("utf-8", "ignore")
+        links = sorted(set(re.findall(r'href="([^"]*cnpo-mapa[^"]*\.xlsx)"', html, re.I)))
+        if not links:
+            falha(f"Não achei o link da planilha na [página do CNPO]({PAGINA}). O Ministério pode ter mudado a página.")
+        url = max(links, key=data)
+        url = url if url.startswith("http") else "https://www.gov.br" + url
+        os.makedirs(os.path.dirname(CNPO), exist_ok=True)
+        corpo = pegar(url, 180)
+        open(CNPO, "wb").write(corpo)
     sha = hashlib.sha256(corpo).hexdigest()
     antes = ler_fontes().get("cnpo", {})
     print("planilha:", url, f"{len(corpo) / 1e6:.1f} MB")
